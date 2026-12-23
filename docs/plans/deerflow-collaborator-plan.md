@@ -4,6 +4,8 @@
 
 > **2026-12-24 修订** · 第 1～9 节是合并评审意见后的执行版，按这一版执行。[第 10 节](#10-codex-评审意见)保留 Codex 的评审原文，[第 11 节](#11-评审处理结果)说明采纳了什么、调整了什么。
 
+> **2026-12-24 复评** · [第 12 节「Codex 复评意见」](#12-codex-复评意见)补充上游已有工作、排序退化样例、Token 计数差异和多轮对话验证。排期和目标调整供下次修订时讨论。
+
 ## 1. 结论
 
 **先确认上游需要，再做 DeerMem 检索质量：从评测开始，自己动手改进，之后长期维护，同时稳定 review 别人的 PR。**
@@ -353,3 +355,98 @@ uv run python -m pytest tests -q -k "memory or deermem or mem0 or honcho or open
 | 优先复核 #9603 的两处回归 | 等作者更新后再验证 | 维护者已经复现，重复复现的价值有限 |
 
 **更正：** 早先的分析把 ShenAC-SAC 的提交数算成 10 个，漏了另一个邮箱署名，实际是 46 个。
+
+## 12. Codex 复评意见
+
+本次复评针对[修订稿 `aa213cf`](https://github.com/stanGSA/deer-flow/blob/aa213cf818f501eedcb38b7483739037f20e8c38/docs/plans/deerflow-collaborator-plan.md)。实验使用该版本的本地代码，涉及的 DeerMem 和动态上下文中间件与上游 [`64c63b17d`](https://github.com/bytedance/deer-flow/tree/64c63b17dd4e060f3cb8dbc69d5476f9439329d1) 一致。
+
+**支持先测自动注入。** 第一次评审建议先测搜索，主要考虑到搜索结果容易按事实 ID 评分。核对运行路径后，默认的 `middleware` 模式更值得优先覆盖，模型只有在[启用记忆且选择工具模式](../../backend/packages/harness/deerflow/config/memory_config.py#L194)时才获得内置记忆工具。建议保留第三周初的检查点、围绕检索的小修复和 1～2 个改进目标。
+
+**给定相同的事实、首轮问题和 Token 预算，开启相关性排序后，哪些正确事实被找回，哪些反而被挤出？** 建议第一份评测按语言、事实长度和相似干扰项分组回答这个问题。
+
+### 12.1 第一周补读的上游工作
+
+| 工作 | 已有证据 | 本计划可以补充什么 |
+|---|---|---|
+| [#3633 的初次实验](https://github.com/bytedance/deer-flow/issues/3633#issuecomment-6992857672)和[复测记录](https://github.com/bytedance/deer-flow/issues/3633#issuecomment-7105761505) | gymaira1990-jpg 使用 LongMemEval 的 40 个案例研究存储后又被预算筛掉的事实，随后在 1,620 组配置中核对计数与输出。部分初次统计已更正 | 在每组固定输入上切换相关性排序，逐题比较正确事实的去留，按语言和干扰类型报告 |
+| [#8397](https://github.com/bytedance/deer-flow/pull/8397) | 验证淘汰评测保留的事实能否通过注入预算。作者[主动关闭该 PR](https://github.com/bytedance/deer-flow/pull/8397#issuecomment-7001263772)，优先开发 #8400 | 借鉴预算边界案例，保持现有淘汰评测协议不变 |
+| [#8400](https://github.com/bytedance/deer-flow/pull/8400) | yang0228 提议记录每次运行有多少事实符合条件、被选中、被注入或未进入上下文。复评时仍在评审中 | 即使注入总数相同，正确事实也可能发生替换。用标注检验内容，避免重复开发运行时计数 |
+
+建议在 [#7884](https://github.com/bytedance/deer-flow/issues/7884) 提案中引用这些工作，并向上述两位参与者核对范围。离线评测可以直接检查 [`get_context()`](../../backend/packages/harness/deerflow/agents/memory/backends/deermem/deer_mem.py#L303) 返回的记忆文本，无需等待 #8400 合并。
+
+### 12.2 加入能让排序退化的对照题
+
+以下是独立构造的合成压力测试。第 4.2 节没有列出全部干扰文本，因此两组实验的具体条数不能直接对比。本次在临时存储中用 `DeerMem.import_memory()` 导入事实，核对存储数量后调用 `get_context()`。查询统一为 `where is my passport`，使用 `tiktoken 0.12.0` 的 `cl100k_base`，未安装 jieba。每组只切换 `retrieval_relevance_enabled`。
+
+| 场景 | 总事实数 | Token 预算 | 关闭时注入条数 | 开启时注入条数 | 护照位置的变化 |
+|---|---:|---:|---:|---:|---|
+| 英文周报 | 30 | 2,000 | 30 | 30 | 两边都保留 |
+| 英文周报 | 100 | 2,000 | 83 | 83 | 从缺失到保留 |
+| 英文长周报 | 100 | 2,000 | 54 | 54 | 从缺失到保留 |
+| 中文散步记录 | 100 | 2,000 | 39 | 40 | 从缺失到保留 |
+| 英文护照套描述 | 100 | 2,000 | 80 | 79 | 从保留到缺失 |
+| 英文护照套描述 | 6 | 100 | 4 | 3 | 从保留到缺失 |
+
+前四组里，正确事实的置信度较低，词汇匹配能帮助它排到前面。后两组里，护照套描述包含更多查询用词，排到了置信度更高的护照位置之前。**建议每题记录“找回、丢失、始终保留、始终缺失”四种结果。** 总注入条数和平均覆盖率都可能掩盖具体退化。以上样例展示了可能发生的情况，不能估计真实发生率。
+
+<details>
+<summary>复现实验所用的事实模板与判定方法</summary>
+
+每组包含 1 条正确事实，其余为干扰事实。所有事实类别均为 `context`，时间固定在 2026-12-22 UTC 零点，不设置用户或历史摘要。干扰事实置信度均为 0.90。模板中的 `NN` 是两位十进制编号。
+
+| 场景 | 干扰事实模板 |
+|---|---|
+| 英文周报 | `The weekly report for project NN covers delivery dates and quality checks.` |
+| 英文长周报 | `The weekly report for project NN covers delivery dates and quality checks for team members and contains a summary of marketing expenses from last month.` |
+| 中文散步记录 | `用户每周都会在晚饭之后去附近的公园散步并拍摄风景照片，路线NN。` |
+| 英文护照套描述 | `My passport cover design number NN is printed in dark red and gold.` |
+
+- 周报和散步组的正确事实为 `My passport is in the blue drawer.`，置信度 0.70。护照套组为 `The passport sits in the blue drawer.`，置信度 0.95。
+- 总数为 30 或 100 时，先按编号从 00 递增放入干扰项，再放入正确事实。总数为 6 时，先放正确事实，再放编号 02～06 的干扰项。
+- 统计返回文本中以 `- [` 开头的事实行，用只出现在正确事实中的 `blue drawer` 判断是否命中。正式评测应为每题建立事实 ID 到渲染文本的映射，避免给文本额外添加 ID 而改变排序或预算。
+
+</details>
+
+### 12.3 主实验使用默认计数器，字符估算单独报告
+
+固定 100 条事实、2,000 Token 预算，关闭相关性排序。对同一份输入分别使用两种计数方式，再用 `cl100k_base` 对字符估算模式的返回文本重新计数。
+
+| 干扰项 | `char` 选入条数 | `tiktoken` 选入条数 | `char` 输出重计的 Token 数 |
+|---|---:|---:|---:|
+| 英文周报 | 86 | 83 | 1,981 |
+| 英文长周报 | 46 | 54 | 1,659 |
+| 中文散步记录 | 100 | 39 | 4,871 |
+
+中文这组在字符估算下能放入全部事实，使用默认计数器后只放入 39 条，连排序有没有发挥作用的判断都会改变。[字符估算](../../backend/packages/harness/deerflow/agents/memory/backends/deermem/deermem/core/prompt.py#L271) 对中日韩字符和其他字符采用不同的固定比例。建议主实验预先准备好编码缓存，记录实际计数器和是否回退。无网络、无缓存的离线测试继续使用合成数据和 `char`，分开报告。上述重计值仅覆盖记忆正文。
+
+建议另设一组 `correction` 用例。默认总预算为 2,000，纠正事实有[单独的 500 Token 预算](../../backend/packages/harness/deerflow/agents/memory/backends/deermem/deermem/config.py#L208)。[选择函数](../../backend/packages/harness/deerflow/agents/memory/backends/deermem/deermem/core/prompt.py#L430)遇到第一条放不下的事实就停止处理该组，排在后面的短事实也可能缺失。[上游已讨论这个边界](https://github.com/bytedance/deer-flow/issues/3633#issuecomment-7222643958)，评测应把它与词汇匹配失败分开记录。
+
+### 12.4 首次注入和后续换话题要分开验证
+
+直接逐题调用 `get_context(query=...)` 会为每个问题重新排序。真实对话中，[动态上下文中间件](../../backend/packages/harness/deerflow/agents/middlewares/dynamic_context_middleware.py#L573)在首次成功注入后会复用历史提醒。同一天通常不重新注入，跨天通常只更新日期。[现有测试](../../backend/tests/test_dynamic_context_middleware.py#L413)也要求第二轮保留已有记忆块。
+
+使用上面的 100 条英文周报组，开启相关性排序，固定 2,000 Token 预算。将中间件的记忆管理器指向临时 DeerMem，调用 `before_agent()` 并合并消息，得到以下结果。
+
+| 操作 | 记忆块 | 包含护照位置 |
+|---|---|---|
+| 线程 A 首轮讨论项目交付日期和检查项 | 首次注入 | 否 |
+| 线程 A 同日第二轮改问护照位置 | 复用首轮记忆块 | 否 |
+| 线程 B 首轮直接问护照位置 | 重新注入 | 是 |
+
+建议第一份 PR 聚焦新线程首轮、相似干扰和中英文预算差异。第二阶段再验证同一线程切换话题、更新记忆后继续原线程，以及新线程对照。报告中标明本轮是否重新排序，避免把复用旧记忆块算成排序失败。本次验证止于中间件消息，未运行完整 Gateway 或真实模型，无法据此判断最终回答质量。
+
+### 12.5 第三周检查点与三个月目标
+
+如果第三周初没有收到回复，建议把已有样例整理成 **5～10 个可运行案例**，附一组找回和一组退化结果，再请维护者判断是否需要完整基准。期间继续做相关修复和评审。明确支持后再扩展到 20～30 题，范围有变化就按反馈收窄，明确不需要时转向其他路线图事项。
+
+现有排期能直接列出的交付物包括文档、注入评测、搜索评测和 1～2 个改进，共 4～5 个 PR。建议将第 3 节的数量目标分成两档，额外贡献来自实际发现的问题和后续维护。
+
+| 三个月内可观察的结果 | 基础目标 | 挑战目标 |
+|---|---:|---:|
+| 已合并 PR | 5～8 个 | 8～12 个 |
+| 有复现记录或推动修改的评审 | 12～15 次 | 20～25 次 |
+| 可复用的评测工具 | 1 套 | 1 套 |
+| 有数据支持的改进 | 1 个 | 2 个 |
+| 其他贡献者复用评测 | 1 次 | 多次 |
+
+优先在第 9 节记录复用链接、评审推动的修改和主动邀请复核的实例。两档数字用于安排个人投入，不能据此推算 Collaborator 邀请概率。
